@@ -143,7 +143,8 @@ class WaterReminderReceiver : BroadcastReceiver() {
         val action500 = createWaterAction(context, 500, 3)
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_logo)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFF27D07F.toInt())
             .setContentTitle("Time to drink water 💧")
             .setContentText("Stay hydrated! Tap a pill below to log directly:")
             .setContentIntent(tapPendingIntent)
@@ -180,7 +181,7 @@ class WaterReminderReceiver : BroadcastReceiver() {
         ).build()
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_logo)
+            .setSmallIcon(R.drawable.ic_newlogo)
             .setContentTitle("Start your workout 🏋️")
             .setContentText("Your scheduled workout session is waiting for you!")
             .setPriority(NotificationCompat.PRIORITY_HIGH)

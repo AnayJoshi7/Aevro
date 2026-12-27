@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Left Barbell Weight Plates -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M21,49 h3 v10 h-3 z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M25.5,43 h4 v22 h-4 z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M31,39 h4.5 v30 h-4.5 z" />
+
+    <!-- Left Barbell Shaft (stops short of the 'A' for clean separation) -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M35.5,51.8 h7.5 v4.4 h-7.5 z" />
+
+    <!-- Right Barbell Shaft -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M65,51.8 h7.5 v4.4 h-7.5 z" />
+
+    <!-- Right Barbell Weight Plates -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M72.5,39 h4.5 v30 h-4.5 z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M78.5,43 h4 v22 h-4 z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M84,49 h3 v10 h-3 z" />
+
+    <!-- Center Stylized 'A' with Inner Cutout -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M54,26 L72,76 Q54,60 36,76 Z M54,41 L47.5,56 L54,53.5 L60.5,56 Z" />
+
+</vector>

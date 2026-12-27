@@ -45,6 +45,9 @@ import com.anay.fitnesstracker.ui.theme.OneplusSlate
 import com.anay.fitnesstracker.ui.theme.appBackgroundGradient
 import java.time.LocalTime
 import java.util.Locale
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
+import com.anay.fitnesstracker.ui.theme.glassEffect
 
 private val CardDarkBg = Color(0x1Affffff)
 private val CardBorderColor = Color(0xFFffffff).copy(alpha = 0.18f)
@@ -59,6 +62,8 @@ fun CustomReminderScreen(
     viewModel: FitnessViewModel,
     onBack: () -> Unit
 ) {
+    val hazeState = rememberHazeState()
+
     val context = LocalContext.current
     val user by viewModel.currentUser.collectAsState()
     val saved = user?.reminderSettings ?: ReminderSettings()
@@ -132,6 +137,8 @@ fun CustomReminderScreen(
         modifier = Modifier
             .fillMaxSize()
             .appBackgroundGradient()
+            .hazeSource(state = hazeState)
+
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 24.dp)
@@ -154,9 +161,12 @@ fun CustomReminderScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(PrimaryGreen.copy(alpha = 0.12f))
-                    .border(1.dp, CardBorderColor, RoundedCornerShape(16.dp))
+                    .glassEffect(
+                        hazeState = hazeState,
+                        blurRadius = 40.dp,
+                        cornerRadius = 26.dp,
+                        shadowEnabled = true
+                    )
                     .clickable {
                         @SuppressLint("BatteryLife")
                         val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
@@ -180,9 +190,12 @@ fun CustomReminderScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(CardDarkBg)
-                .border(1.dp, CardBorderColor, RoundedCornerShape(22.dp))
+                .glassEffect(
+                    hazeState = hazeState,
+                    blurRadius = 40.dp,
+                    cornerRadius = 26.dp,
+                    shadowEnabled = true
+                )
                 .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -303,9 +316,12 @@ fun CustomReminderScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(CardDarkBg)
-                .border(1.dp, CardBorderColor, RoundedCornerShape(22.dp))
+                .glassEffect(
+                    hazeState = hazeState,
+                    blurRadius = 40.dp,
+                    cornerRadius = 26.dp,
+                    shadowEnabled = true
+                )
                 .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -337,9 +353,12 @@ fun CustomReminderScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(CardDarkBg)
-                .border(1.dp, CardBorderColor, RoundedCornerShape(22.dp))
+                .glassEffect(
+                    hazeState = hazeState,
+                    blurRadius = 40.dp,
+                    cornerRadius = 26.dp,
+                    shadowEnabled = true
+                )
                 .padding(20.dp)
         ) {
             Row(

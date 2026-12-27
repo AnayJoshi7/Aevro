@@ -42,6 +42,9 @@ import com.anay.fitnesstracker.data.viewmodel.FitnessViewModel
 import com.anay.fitnesstracker.ui.theme.OneplusSlate
 import com.anay.fitnesstracker.ui.theme.appBackgroundGradient
 import com.anay.fitnesstracker.util.BarcodeAnalyzer
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
+import com.anay.fitnesstracker.ui.theme.glassEffect
 
 
 private val CardDarkBg = Color(0x1AFFFFFF)
@@ -59,6 +62,8 @@ fun AddMealScreen(
     onNavigateBack: () -> Unit,
     onNavigateScan: () -> Unit
 ) {
+    val hazeState = rememberHazeState()
+
     val context = LocalContext.current
     val foodsList by fitnessViewModel.foodsList.collectAsState()
     val pendingScannedFood by fitnessViewModel.pendingScannedFood.collectAsState()
@@ -177,6 +182,8 @@ fun AddMealScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .hazeSource(state = hazeState)
+
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
@@ -237,9 +244,12 @@ fun AddMealScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(CardDarkBg)
-                        .border(1.dp, CardBorderColor, RoundedCornerShape(22.dp))
+                        .glassEffect(
+                            hazeState = hazeState,
+                            blurRadius = 40.dp,
+                            cornerRadius = 26.dp,
+                            shadowEnabled = true
+                        )
                         .padding(20.dp)
                 ) {
                     Text(

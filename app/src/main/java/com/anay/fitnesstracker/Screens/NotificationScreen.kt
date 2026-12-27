@@ -26,6 +26,9 @@ import com.anay.fitnesstracker.R
 import com.anay.fitnesstracker.data.viewmodel.FitnessViewModel
 import com.anay.fitnesstracker.ui.theme.OneplusSlate
 import com.anay.fitnesstracker.ui.theme.appBackgroundGradient
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
+import com.anay.fitnesstracker.ui.theme.glassEffect
 
 
 private val CardBackground = Color(0x1Affffff)
@@ -37,6 +40,8 @@ fun NotificationScreen(
     viewModel: FitnessViewModel,
     onBack: () -> Unit
 ) {
+    val hazeState = rememberHazeState()
+
     val user by viewModel.currentUser.collectAsState()
     val notifications = user?.notifications ?: emptyList()
 
@@ -45,6 +50,7 @@ fun NotificationScreen(
         modifier = Modifier
             .fillMaxSize()
             .appBackgroundGradient()
+            .hazeSource(state = hazeState)
 
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -102,10 +108,12 @@ fun NotificationScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .border(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.18f), RoundedCornerShape(24.dp))
-
-                            .background(CardBackground)
+                            .glassEffect(
+                                hazeState = hazeState,
+                                blurRadius = 40.dp,
+                                cornerRadius = 26.dp,
+                                shadowEnabled = true
+                            )
                             .padding(vertical = 20.dp, horizontal = 20.dp),
                         contentAlignment = Alignment.Center
                     ) {

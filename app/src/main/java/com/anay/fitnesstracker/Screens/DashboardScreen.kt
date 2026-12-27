@@ -7,6 +7,9 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,9 +23,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -44,6 +49,7 @@ import androidx.core.content.ContextCompat
 import com.anay.fitnesstracker.R
 import com.anay.fitnesstracker.Routes
 import com.anay.fitnesstracker.data.StepSensorManager
+import com.anay.fitnesstracker.data.UserProfile
 import com.anay.fitnesstracker.data.WorkoutScheduleHelper
 import com.anay.fitnesstracker.data.viewmodel.FitnessViewModel
 import com.anay.fitnesstracker.ui.theme.GlassCard
@@ -61,6 +67,16 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 
+private val AccentBlue = Color(0xFF0673cb)
+
+private data class SwitchableWorkoutOption(
+    val id: String,
+    val title: String,
+    val exercises: List<String>,
+    val isCustom: Boolean,
+    val dayLabel: String = ""
+)
+
 @Composable
 fun DashboardScreen(
     onNavigate: (String) -> Unit,
@@ -76,8 +92,46 @@ fun DashboardScreen(
     val todayDate = LocalDate.now()
     val systemZone = remember { ZoneId.systemDefault() }
 
-    val todayWorkout = remember(user, todayDate) {
+    val defaultTodayWorkout = remember(user, todayDate) {
         WorkoutScheduleHelper.getTodayWorkout(user)
+    }
+    val defaultTodayTitle = remember(defaultTodayWorkout) {
+        extractWorkoutTitle(defaultTodayWorkout).ifBlank { "Push Day" }
+    }
+    val defaultTodayRoute = remember(defaultTodayWorkout) {
+        extractWorkoutRoute(defaultTodayWorkout) ?: Routes.LOG_WORKOUT
+    }
+
+    // Build deduplicated list of available workouts (User Custom + Default Onboarding Generated)
+    val availableWorkouts = remember(user, defaultTodayWorkout) {
+        buildAvailableWorkoutOptions(user = user, defaultTodayWorkout = defaultTodayWorkout)
+    }
+
+    // Date-scoped override for the current calendar day (resets automatically tomorrow)
+    val savedOverrideTitle = remember(context, user?.username, todayDate) {
+        WorkoutDayOverrideStore.getTodayOverrideTitle(context, user?.username)
+    }
+    val effectiveTodayTitle = savedOverrideTitle ?: defaultTodayTitle
+
+    // Tracks which workout option is currently active on Today's Workout card
+    var selectedWorkoutId by remember(todayDate, availableWorkouts, savedOverrideTitle) {
+        val targetTitle = savedOverrideTitle ?: defaultTodayTitle
+        val initialMatch = availableWorkouts.firstOrNull { opt ->
+            opt.title.equals(targetTitle, ignoreCase = true)
+        } ?: availableWorkouts.firstOrNull()
+        mutableStateOf(initialMatch?.id ?: "")
+    }
+
+    val activeWorkoutOption = remember(availableWorkouts, selectedWorkoutId, effectiveTodayTitle, user) {
+        availableWorkouts.firstOrNull { it.id == selectedWorkoutId }
+            ?: availableWorkouts.firstOrNull { it.title.equals(effectiveTodayTitle, ignoreCase = true) }
+            ?: availableWorkouts.firstOrNull()
+            ?: SwitchableWorkoutOption(
+                id = "default_today",
+                title = effectiveTodayTitle,
+                exercises = WorkoutScheduleHelper.getTodayExercises(user),
+                isCustom = false
+            )
     }
 
     // Load & observe daily workout/rest timer totals
@@ -99,6 +153,7 @@ fun DashboardScreen(
     var showWaterDialog by remember { mutableStateOf(false) }
     var showWeightDialog by remember { mutableStateOf(false) }
     var todayWorkoutExpanded by remember { mutableStateOf(false) }
+    var switchDropdownExpanded by remember { mutableStateOf(false) }
     var completedWorkoutExpanded by remember { mutableStateOf(false) }
 
     // ---------- Activity recognition permission ----------
@@ -172,7 +227,7 @@ fun DashboardScreen(
         derivedStateOf { (stepsFraction * 100).toInt() }
     }
 
-    // ---------- Today's totals & Current Day Workout resolution ----------
+    // ---------- Today's totals & Active Workout resolution ----------
 
     val startOfTodayMillis = remember(todayDate) {
         todayDate
@@ -181,42 +236,47 @@ fun DashboardScreen(
             .toEpochMilli()
     }
 
-    // Track local deletions for today so stale custom lists from previous days never override today's split
-    var deletedTodayExercises by remember(todayDate, todayWorkout.title) {
-        mutableStateOf(setOf<String>())
+    // Track local deletions per active workout for today
+    var deletedExercisesByWorkout by remember(todayDate) {
+        mutableStateOf(mapOf<String, Set<String>>())
     }
 
-    val baseTodayExercises = remember(user, todayWorkout, todayDate) {
-        WorkoutScheduleHelper.getTodayExercises(user)
-    }
+    val isViewingDefaultTodayWorkout = activeWorkoutOption.title.equals(
+        effectiveTodayTitle,
+        ignoreCase = true
+    )
 
     val plannedExercises = remember(
         user,
         user?.todayCustomWorkoutList,
-        baseTodayExercises,
-        todayWorkout.title,
+        activeWorkoutOption,
+        isViewingDefaultTodayWorkout,
         todayDate,
-        deletedTodayExercises
+        deletedExercisesByWorkout
     ) {
-        val savedCustom = user?.todayCustomWorkoutList.orEmpty()
-        val wasModifiedToday = WorkoutTimerManager.isCustomWorkoutListModifiedToday(
-            context = context,
-            username = user?.username,
-            workoutTitle = todayWorkout.title
-        )
-        // Only use todayCustomWorkoutList if it was modified today or is a valid subset of today's scheduled workout
-        val isSubsetOfToday = savedCustom.isNotEmpty() && savedCustom.all { item ->
-            baseTodayExercises.any { it.trim().equals(item.trim(), ignoreCase = true) }
-        }
+        val deletedForActive = deletedExercisesByWorkout[activeWorkoutOption.id].orEmpty()
 
-        val activeList = if (savedCustom.isNotEmpty() && (wasModifiedToday || isSubsetOfToday)) {
-            savedCustom
+        val baseList = if (isViewingDefaultTodayWorkout) {
+            val savedCustom = user?.todayCustomWorkoutList.orEmpty()
+            val wasModifiedToday = WorkoutTimerManager.isCustomWorkoutListModifiedToday(
+                context = context,
+                username = user?.username,
+                workoutTitle = effectiveTodayTitle
+            )
+            val isSubsetOfToday = savedCustom.isNotEmpty() && savedCustom.all { item ->
+                activeWorkoutOption.exercises.any { it.trim().equals(item.trim(), ignoreCase = true) }
+            }
+            if (savedCustom.isNotEmpty() && (wasModifiedToday || isSubsetOfToday)) {
+                savedCustom
+            } else {
+                activeWorkoutOption.exercises
+            }
         } else {
-            baseTodayExercises
+            activeWorkoutOption.exercises
         }
 
-        activeList.filter { ex ->
-            !deletedTodayExercises.contains(ex.trim().lowercase())
+        baseList.filter { ex ->
+            !deletedForActive.contains(ex.trim().lowercase())
         }
     }
 
@@ -249,14 +309,19 @@ fun DashboardScreen(
     val workoutProgressFraction = (completedExercisesToday.toFloat() / targetExercisesToday).coerceIn(0f, 1f)
     val workoutProgressPercent = (workoutProgressFraction * 100).toInt()
 
-    val handleRemoveTodayExercise: (String) -> Unit = { exerciseToRemove ->
-        deletedTodayExercises = deletedTodayExercises + exerciseToRemove.trim().lowercase()
-        WorkoutTimerManager.markCustomWorkoutListModifiedToday(
-            context = context,
-            username = user?.username,
-            workoutTitle = todayWorkout.title
-        )
-        fitnessViewModel.removePlannedExerciseFromToday(exerciseToRemove)
+    val handleRemoveExerciseFromActiveWorkout: (String) -> Unit = { exerciseToRemove ->
+        val normalized = exerciseToRemove.trim().lowercase()
+        val updatedSet = deletedExercisesByWorkout[activeWorkoutOption.id].orEmpty() + normalized
+        deletedExercisesByWorkout = deletedExercisesByWorkout + (activeWorkoutOption.id to updatedSet)
+
+        if (isViewingDefaultTodayWorkout) {
+            WorkoutTimerManager.markCustomWorkoutListModifiedToday(
+                context = context,
+                username = user?.username,
+                workoutTitle = effectiveTodayTitle
+            )
+            fitnessViewModel.removePlannedExerciseFromToday(exerciseToRemove)
+        }
     }
 
     val totalCaloriesConsumedToday = remember(
@@ -341,15 +406,26 @@ fun DashboardScreen(
 
                 WorkoutCardTop(
                     hazeState = hazeState,
-                    title = todayWorkout.title,
+                    activeWorkout = activeWorkoutOption,
+                    workoutOptions = availableWorkouts,
                     exerciseCount = "${plannedExercises.size} Exercises",
                     exercises = plannedExercises,
                     isExpanded = todayWorkoutExpanded,
+                    isSwitchDropdownOpen = switchDropdownExpanded,
                     onToggleExpand = { todayWorkoutExpanded = !todayWorkoutExpanded },
-                    onDeleteExercise = handleRemoveTodayExercise,
+                    onToggleSwitchDropdown = { switchDropdownExpanded = !switchDropdownExpanded },
+                    onSelectWorkoutOption = { chosen ->
+                        selectedWorkoutId = chosen.id
+                        switchDropdownExpanded = false
+                        WorkoutDayOverrideStore.saveTodayOverride(
+                            context = context,
+                            username = user?.username,
+                            title = chosen.title
+                        )
+                    },
+                    onDeleteExercise = handleRemoveExerciseFromActiveWorkout,
                     onStartClick = {
-                        val targetRoute = todayWorkout.route ?: Routes.LOG_WORKOUT
-                        onNavigate(targetRoute)
+                        onNavigate(defaultTodayRoute)
                     }
                 )
 
@@ -368,7 +444,7 @@ fun DashboardScreen(
                     remainingExercises = remainingExercises,
                     isExpanded = completedWorkoutExpanded,
                     onToggleExpand = { completedWorkoutExpanded = !completedWorkoutExpanded },
-                    onDeleteRemainingExercise = handleRemoveTodayExercise
+                    onDeleteRemainingExercise = handleRemoveExerciseFromActiveWorkout
                 )
 
                 CaloriesCard(
@@ -450,6 +526,211 @@ fun DashboardScreen(
     }
 }
 
+// ---------- Workout Info & Options Helpers ----------
+
+private fun extractWorkoutTitle(workoutInfo: Any?): String {
+    if (workoutInfo == null) return ""
+    return try {
+        val getter = workoutInfo.javaClass.methods.firstOrNull {
+            it.name == "getTitle" && it.parameterCount == 0
+        }
+        (getter?.invoke(workoutInfo) as? String)?.trim().orEmpty()
+    } catch (_: Exception) {
+        ""
+    }
+}
+
+private fun extractWorkoutRoute(workoutInfo: Any?): String? {
+    if (workoutInfo == null) return null
+    return try {
+        val getter = workoutInfo.javaClass.methods.firstOrNull {
+            it.name == "getRoute" && it.parameterCount == 0
+        }
+        getter?.invoke(workoutInfo) as? String
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun isRestDayWorkout(title: String): Boolean {
+    val clean = title.trim().lowercase()
+    return clean == "rest" || clean == "rest day" || clean.startsWith("rest ") || clean.contains("recovery")
+}
+
+private fun buildAvailableWorkoutOptions(
+    user: UserProfile?,
+    defaultTodayWorkout: Any?
+): List<SwitchableWorkoutOption> {
+    val options = mutableListOf<SwitchableWorkoutOption>()
+    val seenTitles = mutableSetOf<String>()
+
+    // 1. User-created custom schedule workouts first
+    user?.customSchedule
+        ?.filter { it.muscleGroup.isNotBlank() }
+        ?.forEach { day ->
+            val titleTrimmed = day.muscleGroup.trim()
+            val key = titleTrimmed.lowercase()
+            if (seenTitles.add(key)) {
+                val exList = if (isRestDayWorkout(titleTrimmed)) {
+                    emptyList()
+                } else {
+                    day.exercises
+                }
+                options.add(
+                    SwitchableWorkoutOption(
+                        id = "custom_${day.dayName.lowercase()}_$key",
+                        title = titleTrimmed,
+                        exercises = exList,
+                        isCustom = true,
+                        dayLabel = day.dayName.take(3)
+                    )
+                )
+            }
+        }
+
+    // 2. Default onboarding-generated workouts based on frequency (skip if same workout title already exists)
+    val defaultWorkouts = getDefaultWorkoutsForUser(user = user, defaultTodayWorkout = defaultTodayWorkout)
+    defaultWorkouts.forEach { preset ->
+        val key = preset.title.trim().lowercase()
+        if (seenTitles.add(key)) {
+            val sanitizedPreset = if (isRestDayWorkout(preset.title)) {
+                preset.copy(exercises = emptyList())
+            } else {
+                preset
+            }
+            options.add(sanitizedPreset)
+        }
+    }
+
+    return options
+}
+
+private fun getDefaultWorkoutsForUser(
+    user: UserProfile?,
+    defaultTodayWorkout: Any?
+): List<SwitchableWorkoutOption> {
+    val todayExercises = WorkoutScheduleHelper.getTodayExercises(user)
+    val defaultTitle = extractWorkoutTitle(defaultTodayWorkout)
+
+    val presets = when (user?.workoutFrequency) {
+        "3 Days a Week" -> listOf(
+            SwitchableWorkoutOption(
+                id = "default_full_body",
+                title = "Full Body",
+                exercises = listOf("Squats", "Bench Press", "Bent-over Rows", "Overhead Press", "Barbell Curls"),
+                isCustom = false
+            )
+        )
+        "4 Days a Week" -> listOf(
+            SwitchableWorkoutOption(
+                id = "default_upper_body",
+                title = "Upper Body",
+                exercises = listOf("Incline Bench Press", "Pull-Ups", "Dumbbell Shoulder Press", "Cable Rows", "Dips", "Bicep Curls"),
+                isCustom = false
+            ),
+            SwitchableWorkoutOption(
+                id = "default_lower_body",
+                title = "Lower Body",
+                exercises = listOf("Squats", "Bulgarian Split Squats", "Calf Raises", "Leg Press", "Hanging Leg Raises"),
+                isCustom = false
+            )
+        )
+        "5 Days a Week" -> listOf(
+            SwitchableWorkoutOption(
+                id = "default_upper_body",
+                title = "Upper Body",
+                exercises = listOf("Incline Bench Press", "Pull-Ups", "Dumbbell Shoulder Press", "Cable Rows", "Dips", "Bicep Curls"),
+                isCustom = false
+            ),
+            SwitchableWorkoutOption(
+                id = "default_lower_body",
+                title = "Lower Body",
+                exercises = listOf("Squats", "Bulgarian Split Squats", "Calf Raises", "Leg Press", "Hanging Leg Raises"),
+                isCustom = false
+            ),
+            SwitchableWorkoutOption(
+                id = "default_push_day",
+                title = "Push Day",
+                exercises = listOf("Flat Bench Press", "Incline Dumbbell Press", "Overhead Press", "Lateral Raises", "Tricep Pushdowns"),
+                isCustom = false
+            ),
+            SwitchableWorkoutOption(
+                id = "default_pull_day",
+                title = "Pull Day",
+                exercises = listOf("Deadlifts", "Lat Pulldown", "Barbell Row", "Face Pulls", "Bicep Curls"),
+                isCustom = false
+            ),
+            SwitchableWorkoutOption(
+                id = "default_leg_day",
+                title = "Leg Day",
+                exercises = listOf("Barbell Squats", "Romanian Deadlift", "Leg Press", "Leg Extensions", "Calf Raises"),
+                isCustom = false
+            )
+        )
+        else -> listOf(
+            SwitchableWorkoutOption(
+                id = "default_push_day",
+                title = "Push Day",
+                exercises = listOf("Flat Bench Press", "Incline Dumbbell Press", "Overhead Press", "Lateral Raises", "Tricep Pushdowns"),
+                isCustom = false
+            ),
+            SwitchableWorkoutOption(
+                id = "default_pull_day",
+                title = "Pull Day",
+                exercises = listOf("Deadlifts", "Lat Pulldown", "Barbell Row", "Face Pulls", "Bicep Curls"),
+                isCustom = false
+            ),
+            SwitchableWorkoutOption(
+                id = "default_leg_day",
+                title = "Leg Day",
+                exercises = listOf("Barbell Squats", "Romanian Deadlift", "Leg Press", "Leg Extensions", "Calf Raises"),
+                isCustom = false
+            )
+        )
+    }
+
+    val result = presets.toMutableList()
+    if (defaultTitle.isNotBlank() &&
+        result.none { it.title.equals(defaultTitle, ignoreCase = true) }
+    ) {
+        result.add(
+            0,
+            SwitchableWorkoutOption(
+                id = "default_today_${defaultTitle.lowercase()}",
+                title = defaultTitle,
+                exercises = todayExercises,
+                isCustom = false,
+                dayLabel = "Today"
+            )
+        )
+    }
+    return result
+}
+
+object WorkoutDayOverrideStore {
+    private const val PREFS_NAME = "workout_timer_stats_prefs"
+    private const val KEY_OVERRIDE_DATE = "day_override_date"
+    private const val KEY_OVERRIDE_TITLE = "day_override_title"
+
+    fun saveTodayOverride(context: Context, username: String?, title: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val userKey = username?.trim()?.lowercase().orEmpty()
+        prefs.edit()
+            .putString("${userKey}_$KEY_OVERRIDE_DATE", LocalDate.now().toString())
+            .putString("${userKey}_$KEY_OVERRIDE_TITLE", title.trim())
+            .apply()
+    }
+
+    fun getTodayOverrideTitle(context: Context, username: String?): String? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val userKey = username?.trim()?.lowercase().orEmpty()
+        val today = LocalDate.now().toString()
+        val savedDate = prefs.getString("${userKey}_$KEY_OVERRIDE_DATE", "")
+        if (savedDate != today) return null
+        return prefs.getString("${userKey}_$KEY_OVERRIDE_TITLE", null)?.takeIf { it.isNotBlank() }
+    }
+}
+
 // ---------- Shared heading ----------
 
 @Composable
@@ -511,7 +792,7 @@ private fun ProgressPill(
     ) {
         Text(
             text = "${percent.coerceIn(0, 100)}%",
-            color = Color(0xFF0673cb),
+            color = AccentBlue,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold
         )
@@ -523,10 +804,11 @@ private fun ProgressPill(
 @Composable
 private fun ActionPill(
     text: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(50))
             .background(Color.Black)
             .clickable(onClick = onClick)
@@ -535,9 +817,47 @@ private fun ActionPill(
     ) {
         Text(
             text = text,
-            color = Color(0xFF0673cb),
+            color = AccentBlue,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+// ---------- Switch Pill Button ----------
+
+@Composable
+private fun SwitchWorkoutPill(
+    isExpanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.SwapHoriz,
+            contentDescription = "Switch workout",
+            tint = AccentBlue,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = "Switch",
+            color = AccentBlue,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Icon(
+            imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            contentDescription = null,
+            tint = AccentBlue,
+            modifier = Modifier.size(16.dp)
         )
     }
 }
@@ -625,21 +945,32 @@ private fun DashboardMetricCard(
     }
 }
 
-// ---------- Top Today's Workout Card ----------
+// ---------- Top Today's Workout Card (with Switch Dropdown & Animated Expansion) ----------
 
 @Composable
 private fun WorkoutCardTop(
     hazeState: HazeState,
-    title: String,
+    activeWorkout: SwitchableWorkoutOption,
+    workoutOptions: List<SwitchableWorkoutOption>,
     exerciseCount: String,
     exercises: List<String>,
     isExpanded: Boolean,
+    isSwitchDropdownOpen: Boolean,
     onToggleExpand: () -> Unit,
+    onToggleSwitchDropdown: () -> Unit,
+    onSelectWorkoutOption: (SwitchableWorkoutOption) -> Unit,
     onDeleteExercise: (String) -> Unit,
     onStartClick: () -> Unit
 ) {
     GlassCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ),
         hazeState = hazeState,
         blurRadius = 40.dp,
         contentPadding = PaddingValues(20.dp)
@@ -654,24 +985,39 @@ private fun WorkoutCardTop(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        color = TextWhite,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    AnimatedContent(
+                        targetState = activeWorkout.title,
+                        transitionSpec = {
+                            (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 })
+                                .togetherWith(fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 })
+                        },
+                        label = "activeWorkoutTitleAnim"
+                    ) { titleText ->
+                        Text(
+                            text = titleText,
+                            color = TextWhite,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.clickable(onClick = onToggleExpand)
                     ) {
-                        Text(
-                            text = exerciseCount,
-                            color = TextMuted,
-                            fontSize = 14.sp
-                        )
+                        AnimatedContent(
+                            targetState = exerciseCount,
+                            transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(140))) },
+                            label = "exerciseCountAnim"
+                        ) { countText ->
+                            Text(
+                                text = countText,
+                                color = TextMuted,
+                                fontSize = 14.sp
+                            )
+                        }
                         Icon(
                             imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                             contentDescription = "Expand",
@@ -681,13 +1027,98 @@ private fun WorkoutCardTop(
                     }
                 }
 
-                ActionPill(
-                    text = "Start",
-                    onClick = onStartClick
-                )
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ActionPill(
+                        text = "Start",
+                        onClick = onStartClick
+                    )
+
+                    SwitchWorkoutPill(
+                        isExpanded = isSwitchDropdownOpen,
+                        onClick = onToggleSwitchDropdown
+                    )
+                }
             }
 
-            AnimatedVisibility(visible = isExpanded) {
+            // Switch Workout Dropdown List
+            AnimatedVisibility(
+                visible = isSwitchDropdownOpen,
+                enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(180))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                        .padding(vertical = 6.dp)
+                ) {
+                    workoutOptions.forEachIndexed { idx, option ->
+                        val isSelected = option.id == activeWorkout.id
+                        val tagLabel = when {
+                            option.isCustom && option.dayLabel.isNotBlank() -> "Custom · ${option.dayLabel}"
+                            option.isCustom -> "Custom"
+                            else -> "Default"
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectWorkoutOption(option) }
+                                .background(
+                                    if (isSelected) AccentBlue.copy(alpha = 0.16f)
+                                    else Color.Transparent
+                                )
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = option.title,
+                                    color = if (isSelected) AccentBlue else TextWhite,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "$tagLabel · ${option.exercises.size} Exercises",
+                                    color = TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Selected",
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        if (idx < workoutOptions.lastIndex) {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.08f),
+                                thickness = 0.6.dp,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Expandable Exercise List for Active Workout
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(180))
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -696,7 +1127,7 @@ private fun WorkoutCardTop(
                 ) {
                     if (exercises.isEmpty()) {
                         Text(
-                            text = "No exercises scheduled for today.",
+                            text = "No exercises scheduled for this workout.",
                             color = TextMuted,
                             fontSize = 13.sp
                         )
@@ -746,7 +1177,14 @@ private fun TodayProgressCard(
     onDeleteRemainingExercise: (String) -> Unit
 ) {
     GlassCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ),
         hazeState = hazeState,
         blurRadius = 40.dp,
         contentPadding = PaddingValues(20.dp)
@@ -826,7 +1264,11 @@ private fun TodayProgressCard(
                 }
             }
 
-            AnimatedVisibility(visible = isExpanded) {
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(180))
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

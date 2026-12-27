@@ -39,6 +39,9 @@ import com.anay.fitnesstracker.R
 import com.anay.fitnesstracker.data.viewmodel.FitnessViewModel
 import com.anay.fitnesstracker.ui.theme.OneplusSlate
 import com.anay.fitnesstracker.ui.theme.appBackgroundGradient
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
+import com.anay.fitnesstracker.ui.theme.glassEffect
 
 
 private val CardBackground = Color(0x1AFFFFFF)
@@ -52,6 +55,8 @@ fun AddExercisesScreen(
     viewModel: FitnessViewModel,
     onBack: () -> Unit
 ) {
+    val hazeState = rememberHazeState()
+
     val user by viewModel.currentUser.collectAsState()
     val dayData = user?.customSchedule?.find { it.dayName.equals(dayName, ignoreCase = true) }
     val savedExercises = dayData?.exercises ?: emptyList()
@@ -64,6 +69,8 @@ fun AddExercisesScreen(
         modifier = Modifier
             .fillMaxSize()
             .appBackgroundGradient()
+            .hazeSource(state = hazeState)
+
 
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -105,9 +112,12 @@ fun AddExercisesScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(CardBackground)
-                .border(1.dp, Color(0xFF0673cb).copy(alpha = 0.18f), RoundedCornerShape(24.dp))
+                .glassEffect(
+                    hazeState = hazeState,
+                    blurRadius = 40.dp,
+                    cornerRadius = 26.dp,
+                    shadowEnabled = true
+                )
 
                 .padding(22.dp)
         ) {

@@ -1,19 +1,27 @@
 package com.anay.fitnesstracker
 
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -24,17 +32,14 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.anay.fitnesstracker.Screens.*
+import com.anay.fitnesstracker.components.AgentPopupOverlay
 import com.anay.fitnesstracker.components.AppBottomNavigationBar
 import com.anay.fitnesstracker.data.viewmodel.FitnessViewModel
 import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 object Routes {
     const val SPLASH = "splash"
@@ -49,6 +54,7 @@ object Routes {
     const val PROFILE = "profile"
     const val MEAL_LOG = "meal_log"
     const val ADD_MEAL = "add_meal"
+    const val AI_AGENT = "ai_agent"
 
     const val PERSONAL_INFO = "personal_info"
     const val NOTIFICATIONS = "notifications"
@@ -79,6 +85,7 @@ fun FitnessAppNavHost(
     val currentUser by fitnessViewModel.currentUser.collectAsState()
 
     val hazeState = rememberHazeState()
+    val scope = rememberCoroutineScope()
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: Routes.DASHBOARD
@@ -98,16 +105,35 @@ fun FitnessAppNavHost(
 
     val startDest = if (currentUser != null) Routes.DASHBOARD else Routes.SPLASH
 
+    var showAgentPopup by remember { mutableStateOf(false) }
+    var isClosingAgentPopup by remember { mutableStateOf(false) }
+
+    fun openAgentPopup() {
+        isClosingAgentPopup = false
+        showAgentPopup = true
+    }
+
+    fun closeAgentPopup() {
+        if (isClosingAgentPopup || !showAgentPopup) return
+        isClosingAgentPopup = true
+        showAgentPopup = false
+        scope.launch {
+            delay(350)
+            isClosingAgentPopup = false
+        }
+    }
+
     // Full-screen Box keeps background gradients uninterrupted down to the gesture bar
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .haze(hazeState)
     ) {
         NavHost(
             navController = navController,
             startDestination = startDest,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = hazeState),
             enterTransition = {
                 slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Start, tween(300))
             },
@@ -140,20 +166,11 @@ fun FitnessAppNavHost(
                 )
             }
 
-//            composable(Routes.ONBOARDING_CONTINUED) {
-//                OnboardingContinuedScreen(
-//                    viewModel = fitnessViewModel,
-//                    onNext = { navController.navigate(Routes.PREFERENCES) }
-//                )
-//            }
-//
-//            composable(Routes.PREFERENCES) {
-//                PreferencesScreen(
-//                    viewModel = fitnessViewModel,
-//                    onNavigateWorkoutSplit = { navController.navigate(Routes.WORKOUT_SPLIT) },
-//                    onNext = { navController.navigate(Routes.CONFIRMATION) }
-//                )
-//            }
+            composable(Routes.AI_AGENT) {
+                AgentScreen(
+                    fitnessViewModel = fitnessViewModel
+                )
+            }
 
             composable(Routes.WORKOUT_SPLIT) {
                 WorkoutSplitScreen(
@@ -330,10 +347,9 @@ fun FitnessAppNavHost(
                     onBack = { navController.popBackStack() },
                     onAccountDeleted = {
                         navController.navigate("splash") {
-                            popUpTo(0) { inclusive = true } // Clears backstack entirely
+                            popUpTo(0) { inclusive = true }
                         }
                     }
-
                 )
             }
 
@@ -351,51 +367,44 @@ fun FitnessAppNavHost(
             }
         }
 
+        // Root-level pop-up overlay above NavHost and below the floating bottom bar
+        if (shouldShowBottomBar) {
+            AgentPopupOverlay(
+                visible = showAgentPopup,
+                fitnessViewModel = fitnessViewModel,
+                hazeState = hazeState,
+                onDismiss = { showAgentPopup = false },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         // Floating Navigation Bar pinned to the bottom
-            AnimatedVisibility(
-                visible = shouldShowBottomBar,
-                enter = slideInVertically(
-                    initialOffsetY = { fullHeight -> fullHeight * 2 },
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                ) + fadeIn(
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                ),
-                exit = slideOutVertically(
-                    targetOffsetY = { fullHeight -> fullHeight * 2 },
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    )
-                ) + fadeOut(
-                    animationSpec = spring(stiffness = Spring.StiffnessMedium)
-                ),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 12.dp, start = 16.dp, end = 16.dp)
-            ) {
-                AppBottomNavigationBar(
-                    currentRoute = currentRoute,
-                    onNavigate = { targetRoute ->
-                        if (currentRoute != targetRoute) {
-                            navController.navigate(targetRoute) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = true
-                                }
-                                launchSingleTop = true
-                                restoreState = true
+        AnimatedVisibility(
+            visible = shouldShowBottomBar,
+            // ... keep your existing slideInVertically / slideOutVertically ...
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp, start = 16.dp, end = 16.dp)
+        ) {
+            AppBottomNavigationBar(
+                currentRoute = currentRoute,
+                onNavigate = { targetRoute ->
+                    showAgentPopup = false
+                    if (currentRoute != targetRoute) {
+                        navController.navigate(targetRoute) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
                             }
+                            launchSingleTop = true
+                            restoreState = true
                         }
-                    },
-                    hazeState = hazeState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = 8.dp, start = 10.dp, end = 10.dp)
-                )
-            }
+                    }
+                },
+                hazeState = hazeState,
+                onAgentClick = { showAgentPopup = !showAgentPopup },
+                modifier = Modifier.padding(bottom = 8.dp, start = 10.dp, end = 10.dp)
+            )
         }
     }
+}

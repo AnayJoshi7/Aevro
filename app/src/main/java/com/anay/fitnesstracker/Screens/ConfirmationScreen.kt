@@ -47,6 +47,9 @@ import kotlinx.coroutines.tasks.await
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
+import com.anay.fitnesstracker.ui.theme.glassEffect
 
 private val CardDarkBg = Color(0x1Affffff)
 private val CardBorderColor = Color(0xFFffffff).copy(alpha = 0.18f)
@@ -62,6 +65,8 @@ fun ConfirmationScreen(
     viewModel: FitnessViewModel,
     onEnterDashboard: () -> Unit
 ) {
+    val hazeState = rememberHazeState()
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tempUser by viewModel.tempOnboarding.collectAsState()
@@ -231,6 +236,8 @@ fun ConfirmationScreen(
         modifier = Modifier
             .fillMaxSize()
             .appBackgroundGradient()
+            .hazeSource(state = hazeState)
+
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -262,9 +269,12 @@ fun ConfirmationScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(CardDarkBg)
-                    .border(1.dp, CardBorderColor, RoundedCornerShape(26.dp))
+                    .glassEffect(
+                        hazeState = hazeState,
+                        blurRadius = 40.dp,
+                        cornerRadius = 26.dp,
+                        shadowEnabled = true
+                    )
                     .padding(24.dp)
             ) {
                 Row(
@@ -401,9 +411,12 @@ fun ConfirmationScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(CardDarkBg)
-                    .border(1.dp, CardBorderColor, RoundedCornerShape(26.dp))
+                    .glassEffect(
+                        hazeState = hazeState,
+                        blurRadius = 40.dp,
+                        cornerRadius = 26.dp,
+                        shadowEnabled = true
+                    )
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp)
             ) {

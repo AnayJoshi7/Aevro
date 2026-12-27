@@ -31,6 +31,9 @@ import com.anay.fitnesstracker.R
 import com.anay.fitnesstracker.data.viewmodel.FitnessViewModel
 import com.anay.fitnesstracker.ui.theme.OneplusSlate
 import com.anay.fitnesstracker.ui.theme.appBackgroundGradient
+import com.anay.fitnesstracker.ui.theme.glassEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -46,6 +49,8 @@ fun MealLogScreen(
     onNavigateBack: () -> Unit,
     onNavigateAddMeal: () -> Unit
 ) {
+    val hazeState = rememberHazeState()
+
     val context = LocalContext.current
     val user by fitnessViewModel.currentUser.collectAsState()
     val allMeals = user?.meals ?: emptyList()
@@ -139,6 +144,8 @@ fun MealLogScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .hazeSource(state = hazeState)
+
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
@@ -183,9 +190,12 @@ fun MealLogScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .border(1.dp, CardBorderColor, RoundedCornerShape(22.dp))
-                        .background(CardDarkBg)
+                        .glassEffect(
+                            hazeState = hazeState,
+                            blurRadius = 40.dp,
+                            cornerRadius = 26.dp,
+                            shadowEnabled = true
+                        )
                         .padding(22.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -315,9 +325,12 @@ fun MealLogScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .border(1.dp, CardBorderColor, RoundedCornerShape(22.dp))
-                            .background(CardDarkBg)
+                            .glassEffect(
+                                hazeState = hazeState,
+                                blurRadius = 40.dp,
+                                cornerRadius = 26.dp,
+                                shadowEnabled = true
+                            )
                             .padding(24.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -332,9 +345,12 @@ fun MealLogScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(22.dp))
-                                .border(1.dp, CardBorderColor, RoundedCornerShape(22.dp))
-                                .background(CardDarkBg)
+                                .glassEffect(
+                                    hazeState = hazeState,
+                                    blurRadius = 40.dp,
+                                    cornerRadius = 26.dp,
+                                    shadowEnabled = true
+                                )
                                 .padding(20.dp)
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {

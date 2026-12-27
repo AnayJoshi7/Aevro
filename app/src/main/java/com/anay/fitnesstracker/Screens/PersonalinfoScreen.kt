@@ -40,6 +40,11 @@ import com.anay.fitnesstracker.ui.theme.appBackgroundGradient
 import com.anay.fitnesstracker.util.ImageUtils
 import java.time.LocalDate
 
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
+import com.anay.fitnesstracker.ui.theme.glassEffect
+
+
 private val CardBackground = Color(0x1AFFFFFF)
 private val PrimaryGreen = Color(0xFF0673cb)
 private val TextWhite = Color(0xFFFFFFFF)
@@ -52,6 +57,8 @@ fun PersonalInfoScreen(
     onBack: () -> Unit,
     onAccountDeleted: () -> Unit
 ) {
+    val hazeState = rememberHazeState()
+
     val context = LocalContext.current
     val user by viewModel.currentUser.collectAsState()
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -84,6 +91,8 @@ fun PersonalInfoScreen(
         modifier = Modifier
             .fillMaxSize()
             .appBackgroundGradient()
+            .hazeSource(state = hazeState)
+
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -125,9 +134,12 @@ fun PersonalInfoScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(CardBackground)
-                .border(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.18f), RoundedCornerShape(24.dp))
+                .glassEffect(
+                    hazeState = hazeState,
+                    blurRadius = 40.dp,
+                    cornerRadius = 26.dp,
+                    shadowEnabled = true
+                )
                 .padding(24.dp),
             horizontalAlignment = Alignment.Start
         ) {

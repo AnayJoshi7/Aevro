@@ -1,6 +1,11 @@
 package com.anay.fitnesstracker.Screens
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.*
@@ -28,6 +33,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -48,11 +54,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.core.app.NotificationCompat
+import com.anay.fitnesstracker.MainActivity
 import com.anay.fitnesstracker.R
 import com.anay.fitnesstracker.data.*
 import com.anay.fitnesstracker.data.viewmodel.FitnessViewModel
 import com.anay.fitnesstracker.ui.theme.OneplusSlate
 import com.anay.fitnesstracker.ui.theme.appBackgroundGradient
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import com.anay.fitnesstracker.ui.theme.glassEffect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,7 +73,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.round
 
 private val CardDarkBg = Color(0x1AFFFFFF)
@@ -70,6 +81,9 @@ private val DropdownCardBg = Color(0xFF161719)
 private val PillGrayBg = Color(0xFFAEB2B0)
 private val PrimaryGreen = Color(0xFF0673cb)
 private val TextWhite = Color(0xFFFFFFFF)
+
+private const val KG_TO_LB = 2.20462262
+private const val LB_TO_KG = 0.45359237
 
 enum class WorkoutLogMode {
     WEIGHTS, CARDIO
@@ -85,9 +99,172 @@ data class DailyTimerStats(
     val totalRestSeconds: Long = 0L
 )
 
+// ---------- Weight Unit Helpers (Clean kg / lb separation + nearest integer conversion) ----------
+
+private fun isWeightInLb(raw: String): Boolean =
+    raw.contains("lb", ignoreCase = true)
+
+private fun parseWeightNumber(raw: String): Double {
+    val match = Regex("[-+]?\\d+(?:\\.\\d+)?").find(raw.trim())
+    return match?.value?.toDoubleOrNull() ?: 0.0
+}
+
+private fun toCanonicalKgInt(raw: String): Int {
+    val value = parseWeightNumber(raw)
+    return if (isWeightInLb(raw)) round(value * LB_TO_KG).toInt() else round(value).toInt()
+}
+
+private fun formatStoredWeight(raw: String, isKg: Boolean): String {
+    val numeric = parseWeightNumber(raw)
+    val unit = if (isKg) "kg" else "lb"
+    return "${round(numeric).toInt()} $unit"
+}
+
+private fun formatWeightForDisplay(raw: String): String {
+    if (raw.isBlank()) return "0 kg"
+    val isLb = isWeightInLb(raw)
+    val value = round(parseWeightNumber(raw)).toInt()
+    return "$value ${if (isLb) "lb" else "kg"}"
+}
+
+private fun convertStoredWeightForEditor(raw: String, targetIsKg: Boolean): String {
+    if (raw.isBlank()) return ""
+    val sourceIsLb = isWeightInLb(raw)
+    val value = parseWeightNumber(raw)
+    val converted = when {
+        targetIsKg && sourceIsLb -> round(value * LB_TO_KG).toInt()
+        !targetIsKg && !sourceIsLb -> round(value * KG_TO_LB).toInt()
+        else -> round(value).toInt()
+    }
+    return converted.toString()
+}
+
+// ---------- Live / Promoted Workout Timer Notification ----------
+
+object WorkoutTimerNotificationManager {
+    const val CHANNEL_ID = "aevro_workout_timer_live"
+    const val NOTIFICATION_ID = 4096
+
+    const val ACTION_TOGGLE_PAUSE = "com.anay.fitnesstracker.action.TIMER_TOGGLE_PAUSE"
+    const val ACTION_RESET = "com.anay.fitnesstracker.action.TIMER_RESET"
+    const val ACTION_STOP = "com.anay.fitnesstracker.action.TIMER_STOP"
+
+    fun ensureChannel(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Workout Timer",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Live workout and rest timer with pause, reset, and stop controls"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    fun showOrUpdate(
+        context: Context,
+        phase: TimerPhase,
+        activeSeconds: Long,
+        workoutTitle: String = "Workout Timer"
+    ) {
+        if (phase == TimerPhase.IDLE) {
+            cancel(context)
+            return
+        }
+
+        ensureChannel(context)
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            10,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val pauseIntent = PendingIntent.getBroadcast(
+            context,
+            11,
+            Intent(context, WorkoutTimerReceiver::class.java).apply { action = ACTION_TOGGLE_PAUSE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val resetIntent = PendingIntent.getBroadcast(
+            context,
+            12,
+            Intent(context, WorkoutTimerReceiver::class.java).apply { action = ACTION_RESET },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = PendingIntent.getBroadcast(
+            context,
+            13,
+            Intent(context, WorkoutTimerReceiver::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val isResting = phase == TimerPhase.REST
+        val title = if (isResting) "Rest Time" else workoutTitle
+        val statusText = if (isResting) "Resting • Tap to return" else "Workout active • Tap to return"
+        val baseMillis = System.currentTimeMillis() - (activeSeconds * 1000L)
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_dumbbell)
+            .setContentTitle(title)
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setRequestPromotedOngoing(true)
+            .setWhen(baseMillis)
+            .setShowWhen(true)
+            .setUsesChronometer(!isResting)
+            .setChronometerCountDown(false)
+            .setContentIntent(contentIntent)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .addAction(0, if (isResting) "Resume" else "Pause", pauseIntent)
+            .addAction(0, "Reset", resetIntent)
+            .addAction(0, "Stop", stopIntent)
+
+        if (isResting) {
+            val mins = activeSeconds / 60
+            val secs = activeSeconds % 60
+            builder.setShortCriticalText(String.format(Locale.US, "%d:%02d", mins, secs))
+        }
+
+        nm.notify(NOTIFICATION_ID, builder.build())
+    }
+
+    fun cancel(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        nm.cancel(NOTIFICATION_ID)
+    }
+}
+
+class WorkoutTimerReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val appContext = context.applicationContext
+        when (intent?.action) {
+            WorkoutTimerNotificationManager.ACTION_TOGGLE_PAUSE -> {
+                WorkoutTimerManager.togglePlayPause(appContext)
+            }
+            WorkoutTimerNotificationManager.ACTION_RESET -> {
+                WorkoutTimerManager.resetSession(appContext)
+            }
+            WorkoutTimerNotificationManager.ACTION_STOP -> {
+                WorkoutTimerManager.endSessionAndSave(appContext, WorkoutTimerManager.lastUsername)
+            }
+        }
+    }
+}
+
 /**
- * Manages live Workout / Rest timer states and persists completed daily totals
- * so they survive navigation and reflect immediately on DashboardScreen.
+ * Manages live Workout / Rest timer states, persists completed daily totals,
+ * and syncs the Live Update / ongoing timer notification.
  */
 object WorkoutTimerManager {
     private const val PREFS_NAME = "workout_timer_stats_prefs"
@@ -100,7 +277,6 @@ object WorkoutTimerManager {
     private val _dailyStats = MutableStateFlow(DailyTimerStats())
     val dailyStats: StateFlow<DailyTimerStats> = _dailyStats.asStateFlow()
 
-    // Active session state (preserved when navigating between screens)
     var phase by mutableStateOf(TimerPhase.IDLE)
         private set
     var sessionWorkoutSeconds by mutableLongStateOf(0L)
@@ -110,9 +286,23 @@ object WorkoutTimerManager {
     var sessionTotalRestSeconds by mutableLongStateOf(0L)
         private set
 
+    var lastUsername: String? = null
+        private set
+    var activeWorkoutTitle: String = "Workout Timer"
+        private set
+
+    private var appContext: Context? = null
     private var lastTickRealtime: Long = 0L
+    private var ticksSinceNotificationSync: Int = 0
+
+    fun attachSessionContext(context: Context, username: String?, workoutTitle: String? = null) {
+        appContext = context.applicationContext
+        if (username != null) lastUsername = username
+        if (!workoutTitle.isNullOrBlank()) activeWorkoutTitle = workoutTitle
+    }
 
     fun loadDailyStats(context: Context, username: String?) {
+        attachSessionContext(context, username)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val userKey = username?.trim()?.lowercase().orEmpty()
         val today = LocalDate.now().toString()
@@ -129,22 +319,34 @@ object WorkoutTimerManager {
         }
     }
 
-    fun togglePlayPause() {
+    fun togglePlayPause(context: Context? = appContext) {
+        context?.let { attachSessionContext(it, lastUsername) }
         lastTickRealtime = SystemClock.elapsedRealtime()
+        ticksSinceNotificationSync = 0
+
         when (phase) {
-            TimerPhase.IDLE -> {
-                phase = TimerPhase.WORKOUT
-            }
+            TimerPhase.IDLE -> phase = TimerPhase.WORKOUT
             TimerPhase.WORKOUT -> {
-                // Pause workout -> Switch to Rest Time and reset current rest display to 0
                 phase = TimerPhase.REST
                 currentRestSeconds = 0L
             }
-            TimerPhase.REST -> {
-                // Resume workout -> Continue workout timer from where it left off
-                phase = TimerPhase.WORKOUT
-            }
+            TimerPhase.REST -> phase = TimerPhase.WORKOUT
         }
+
+        syncNotification()
+    }
+
+    fun resetSession(context: Context? = appContext) {
+        context?.let { attachSessionContext(it, lastUsername) }
+        lastTickRealtime = SystemClock.elapsedRealtime()
+        ticksSinceNotificationSync = 0
+        sessionWorkoutSeconds = 0L
+        currentRestSeconds = 0L
+        sessionTotalRestSeconds = 0L
+        if (phase != TimerPhase.IDLE) {
+            phase = TimerPhase.WORKOUT
+        }
+        syncNotification()
     }
 
     fun onTick() {
@@ -159,11 +361,21 @@ object WorkoutTimerManager {
             currentRestSeconds += elapsedSecs
             sessionTotalRestSeconds += elapsedSecs
         }
+
+        ticksSinceNotificationSync++
+        if (ticksSinceNotificationSync >= 5) {
+            ticksSinceNotificationSync = 0
+            syncNotification()
+        }
     }
 
     fun endSessionAndSave(context: Context, username: String?): Boolean {
+        attachSessionContext(context, username)
         val hasRecordedTime = sessionWorkoutSeconds > 0L || sessionTotalRestSeconds > 0L || phase != TimerPhase.IDLE
-        if (!hasRecordedTime) return false
+        if (!hasRecordedTime) {
+            WorkoutTimerNotificationManager.cancel(context)
+            return false
+        }
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val userKey = username?.trim()?.lowercase().orEmpty()
@@ -188,12 +400,24 @@ object WorkoutTimerManager {
             totalRestSeconds = newRestTotal
         )
 
-        // Reset session counters
         phase = TimerPhase.IDLE
         sessionWorkoutSeconds = 0L
         currentRestSeconds = 0L
         sessionTotalRestSeconds = 0L
+        ticksSinceNotificationSync = 0
+        WorkoutTimerNotificationManager.cancel(context)
         return true
+    }
+
+    private fun syncNotification() {
+        val ctx = appContext ?: return
+        val activeSecs = if (phase == TimerPhase.REST) currentRestSeconds else sessionWorkoutSeconds
+        WorkoutTimerNotificationManager.showOrUpdate(
+            context = ctx,
+            phase = phase,
+            activeSeconds = activeSecs,
+            workoutTitle = activeWorkoutTitle
+        )
     }
 
     fun markCustomWorkoutListModifiedToday(context: Context, username: String?, workoutTitle: String) {
@@ -219,9 +443,20 @@ fun LogWorkoutScreen(
     viewModel: FitnessViewModel,
     onBack: () -> Unit
 ) {
+    val hazeState = rememberHazeState()
+
     val context = LocalContext.current
     val user by viewModel.currentUser.collectAsState()
     val allLogged = user?.loggedWorkouts ?: emptyList()
+
+    val todayWorkout = remember(user?.workoutFrequency, user?.workoutSplit, user?.customSchedule) {
+        WorkoutScheduleHelper.getTodayWorkout(user)
+    }
+    val currentWorkoutCategory = todayWorkout.title
+
+    LaunchedEffect(context, user?.username, currentWorkoutCategory) {
+        WorkoutTimerManager.attachSessionContext(context, user?.username, currentWorkoutCategory)
+    }
 
     // Tick coroutine for active Workout / Rest timer
     LaunchedEffect(WorkoutTimerManager.phase) {
@@ -230,11 +465,6 @@ fun LogWorkoutScreen(
             WorkoutTimerManager.onTick()
         }
     }
-
-    val todayWorkout = remember(user?.workoutFrequency, user?.workoutSplit, user?.customSchedule) {
-        WorkoutScheduleHelper.getTodayWorkout(user)
-    }
-    val currentWorkoutCategory = todayWorkout.title
 
     val todayDate = remember { LocalDate.now() }
     val systemZone = remember { ZoneId.systemDefault() }
@@ -258,7 +488,6 @@ fun LogWorkoutScreen(
 
     var cardioDurationMins by remember { mutableStateOf("") }
 
-    // Dialog state for editing a saved exercise
     var editingWorkout by remember { mutableStateOf<LoggedExercise?>(null) }
 
     val allAvailableExercises = remember(user?.customExercises, logMode) {
@@ -283,7 +512,6 @@ fun LogWorkoutScreen(
         )
     }
 
-    // Horizontal Swipe Gesture Handler
     var totalDrag by remember { mutableFloatStateOf(0f) }
     val swipeModifier = Modifier.pointerInput(logMode) {
         detectHorizontalDragGestures(
@@ -306,6 +534,7 @@ fun LogWorkoutScreen(
         modifier = Modifier
             .fillMaxSize()
             .appBackgroundGradient()
+            .hazeSource(state = hazeState)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -334,10 +563,15 @@ fun LogWorkoutScreen(
         // ================== WORKOUT & REST TIMER CARD ==================
         WorkoutTimerCard(
             phase = WorkoutTimerManager.phase,
+            hazeState = hazeState,
             workoutSeconds = WorkoutTimerManager.sessionWorkoutSeconds,
             restSeconds = WorkoutTimerManager.currentRestSeconds,
             onPlayPauseClick = {
-                WorkoutTimerManager.togglePlayPause()
+                WorkoutTimerManager.togglePlayPause(context)
+            },
+            onResetClick = {
+                WorkoutTimerManager.resetSession(context)
+                Toast.makeText(context, "Timer reset.", Toast.LENGTH_SHORT).show()
             },
             onEndClick = {
                 val saved = WorkoutTimerManager.endSessionAndSave(context, user?.username)
@@ -363,14 +597,17 @@ fun LogWorkoutScreen(
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Weights / Cardio Segmented Switcher with Sliding Capsule & Swipe Support
+        // Weights / Cardio Segmented Switcher
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(swipeModifier)
-                .clip(RoundedCornerShape(20.dp))
-                .border(1.dp, CardBorderColor, RoundedCornerShape(20.dp))
-                .background(CardDarkBg)
+                .glassEffect(
+                    hazeState = hazeState,
+                    blurRadius = 40.dp,
+                    cornerRadius = 26.dp,
+                    shadowEnabled = true
+                )
                 .padding(6.dp)
         ) {
             val totalWidth = maxWidth
@@ -381,20 +618,16 @@ fun LogWorkoutScreen(
                 label = "segmentedIndicator"
             )
 
-            // Animated Gliding Pill
             Box(
                 modifier = Modifier
                     .offset(x = indicatorOffset)
                     .width(halfWidth)
                     .height(44.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(26.dp))
                     .background(PrimaryGreen)
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                // Weights Option
+            Row(modifier = Modifier.fillMaxWidth()) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -419,7 +652,6 @@ fun LogWorkoutScreen(
                     )
                 }
 
-                // Cardio Option
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -448,14 +680,17 @@ fun LogWorkoutScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Main Exercise Form Card (Swipable)
+        // Main Exercise Form Card
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(swipeModifier)
-                .clip(RoundedCornerShape(24.dp))
-                .background(CardDarkBg)
-                .border(1.dp, CardBorderColor, RoundedCornerShape(24.dp))
+                .glassEffect(
+                    hazeState = hazeState,
+                    blurRadius = 40.dp,
+                    cornerRadius = 26.dp,
+                    shadowEnabled = true
+                )
                 .padding(20.dp)
         ) {
             Text(
@@ -467,7 +702,6 @@ fun LogWorkoutScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Typable Search Input Pill
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -496,7 +730,7 @@ fun LogWorkoutScreen(
                                 dropdownExpanded = query.isNotBlank()
                             },
                             singleLine = true,
-                            textStyle = TextStyle(
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = Color.Black,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -535,7 +769,6 @@ fun LogWorkoutScreen(
                 }
             }
 
-            // Docked Dropdown Card
             AnimatedVisibility(
                 visible = dropdownExpanded && filteredExercises.isNotEmpty(),
                 enter = fadeIn() + expandVertically(),
@@ -566,8 +799,7 @@ fun LogWorkoutScreen(
                             Text(
                                 text = exercise,
                                 color = TextWhite,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Normal
+                                fontSize = 14.sp
                             )
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -590,7 +822,6 @@ fun LogWorkoutScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Animated Mode Switcher (Horizontal Slide on Swipe)
             AnimatedContent(
                 targetState = logMode,
                 transitionSpec = {
@@ -607,17 +838,14 @@ fun LogWorkoutScreen(
                 label = "modeSwipeTransition"
             ) { targetMode ->
                 if (targetMode == WorkoutLogMode.WEIGHTS) {
-                    // ================== WEIGHTS MODE ==================
                     Column {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
-
                                 .border(1.dp, CardBorderColor, RoundedCornerShape(18.dp))
                                 .padding(horizontal = 12.dp, vertical = 14.dp)
                         ) {
-                            // Unified Header Row
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -630,9 +858,7 @@ fun LogWorkoutScreen(
                                     modifier = Modifier.width(36.dp),
                                     textAlign = TextAlign.Center
                                 )
-
                                 Spacer(modifier = Modifier.width(8.dp))
-
                                 Text(
                                     text = if (isKg) "WEIGHT (KG)" else "WEIGHT (LB)",
                                     color = TextWhite,
@@ -641,9 +867,7 @@ fun LogWorkoutScreen(
                                     modifier = Modifier.weight(1.35f),
                                     textAlign = TextAlign.Center
                                 )
-
                                 Spacer(modifier = Modifier.width(8.dp))
-
                                 Text(
                                     text = "REPS",
                                     color = TextWhite,
@@ -652,10 +876,8 @@ fun LogWorkoutScreen(
                                     modifier = Modifier.weight(1f),
                                     textAlign = TextAlign.Center
                                 )
-
                                 Spacer(modifier = Modifier.width(8.dp))
 
-                                // Compact Kg / Lb Pill Toggle Container
                                 Box(
                                     modifier = Modifier.width(62.dp),
                                     contentAlignment = Alignment.Center
@@ -663,7 +885,7 @@ fun LogWorkoutScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(Color(0xFF0673cb).copy(alpha=0.075f))
+                                            .background(Color(0xFF0673cb).copy(alpha = 0.075f))
                                             .border(1.dp, CardBorderColor, RoundedCornerShape(12.dp))
                                             .padding(2.dp)
                                     ) {
@@ -723,7 +945,6 @@ fun LogWorkoutScreen(
 
                                     Spacer(modifier = Modifier.width(8.dp))
 
-                                    // Weight input pill
                                     Box(
                                         modifier = Modifier
                                             .weight(1.35f)
@@ -753,7 +974,6 @@ fun LogWorkoutScreen(
 
                                     Spacer(modifier = Modifier.width(8.dp))
 
-                                    // Reps input pill
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
@@ -783,7 +1003,6 @@ fun LogWorkoutScreen(
 
                                     Spacer(modifier = Modifier.width(8.dp))
 
-                                    // Delete Set Icon Container
                                     Box(
                                         modifier = Modifier.width(62.dp),
                                         contentAlignment = Alignment.Center
@@ -812,7 +1031,6 @@ fun LogWorkoutScreen(
 
                         Spacer(modifier = Modifier.height(18.dp))
 
-                        // + Add Set & Copy Last Set Buttons
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -840,12 +1058,7 @@ fun LogWorkoutScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Add Set",
-                                        color = Color.Black,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Text("Add Set", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
 
@@ -865,27 +1078,14 @@ fun LogWorkoutScreen(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "Copy Last Set",
-                                    color = Color.Black,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text("Copy Last Set", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 } else {
-                    // ================== CARDIO MODE ==================
                     Column {
-                        Text(
-                            text = "Duration (MINS)",
-                            color = TextWhite,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-
+                        Text("Duration (MINS)", color = TextWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Spacer(modifier = Modifier.height(8.dp))
-
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -917,7 +1117,7 @@ fun LogWorkoutScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Save Exercise Pill Button
+            // Save Exercise Pill Button (clean kg / lb separation)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -938,13 +1138,7 @@ fun LogWorkoutScreen(
                             }
 
                             val finalSets = validSets.map { set ->
-                                if (!isKg) {
-                                    val lbVal = set.weightKg.toDoubleOrNull() ?: 0.0
-                                    val exactKg = lbVal * 0.45359237
-                                    set.copy(weightKg = String.format(Locale.US, "%.4f", exactKg))
-                                } else {
-                                    set
-                                }
+                                set.copy(weightKg = formatStoredWeight(set.weightKg, isKg))
                             }
 
                             viewModel.logExercise(selectedExercise.trim(), currentWorkoutCategory, finalSets)
@@ -968,12 +1162,7 @@ fun LogWorkoutScreen(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "Save Exercise",
-                    color = Color.Black,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text("Save Exercise", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -994,9 +1183,12 @@ fun LogWorkoutScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(CardDarkBg)
-                    .border(1.dp, CardBorderColor, RoundedCornerShape(22.dp))
+                    .glassEffect(
+                        hazeState = hazeState,
+                        blurRadius = 40.dp,
+                        cornerRadius = 26.dp,
+                        shadowEnabled = true
+                    )
                     .padding(20.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -1015,8 +1207,8 @@ fun LogWorkoutScreen(
                 val progressBadgeText = remember(exercise, previousLog) {
                     if (previousLog == null) null
                     else {
-                        val currMaxWt = exercise.sets.mapNotNull { it.weightKg.toDoubleOrNull() }.maxOrNull() ?: 0.0
-                        val prevMaxWt = previousLog.sets.mapNotNull { it.weightKg.toDoubleOrNull() }.maxOrNull() ?: 0.0
+                        val currMaxWt = exercise.sets.maxOfOrNull { toCanonicalKgInt(it.weightKg) } ?: 0
+                        val prevMaxWt = previousLog.sets.maxOfOrNull { toCanonicalKgInt(it.weightKg) } ?: 0
                         val currMaxReps = exercise.sets.mapNotNull { it.reps.toIntOrNull() }.maxOrNull() ?: 0
                         val prevMaxReps = previousLog.sets.mapNotNull { it.reps.toIntOrNull() }.maxOrNull() ?: 0
 
@@ -1024,10 +1216,10 @@ fun LogWorkoutScreen(
                         val repDiff = currMaxReps - prevMaxReps
 
                         when {
-                            wtDiff > 0 -> "+${String.format(Locale.US, "%.1f", wtDiff)} kg"
-                            wtDiff < 0 -> "-${String.format(Locale.US, "%.1f", -wtDiff)} kg"
+                            wtDiff > 0 -> "+$wtDiff kg"
+                            wtDiff < 0 -> "$wtDiff kg"
                             repDiff > 0 -> "+$repDiff reps"
-                            repDiff < 0 -> "-$repDiff reps"
+                            repDiff < 0 -> "$repDiff reps"
                             else -> "same"
                         }
                     }
@@ -1038,9 +1230,12 @@ fun LogWorkoutScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(CardDarkBg)
-                            .border(1.dp, CardBorderColor, RoundedCornerShape(22.dp))
+                            .glassEffect(
+                                hazeState = hazeState,
+                                blurRadius = 40.dp,
+                                cornerRadius = 26.dp,
+                                shadowEnabled = true
+                            )
                             .padding(20.dp)
                     ) {
                         Row(
@@ -1067,9 +1262,12 @@ fun LogWorkoutScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(CardDarkBg)
-                            .border(1.dp, CardBorderColor, RoundedCornerShape(22.dp))
+                            .glassEffect(
+                                hazeState = hazeState,
+                                blurRadius = 40.dp,
+                                cornerRadius = 26.dp,
+                                shadowEnabled = true
+                            )
                             .padding(18.dp)
                     ) {
                         Row(
@@ -1123,7 +1321,7 @@ fun LogWorkoutScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text("Set : ${set.setNumber}", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Text("Weight : ${set.weightKg} kg", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1.3f))
+                                Text("Weight : ${formatWeightForDisplay(set.weightKg)}", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1.3f))
                                 Text("Reps : ${set.reps}", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             }
                         }
@@ -1137,7 +1335,6 @@ fun LogWorkoutScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
-
                                     .border(1.dp, CardBorderColor.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
                                     .padding(14.dp)
                             ) {
@@ -1152,7 +1349,7 @@ fun LogWorkoutScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text("Set : ${prevSet.setNumber}", color = TextWhite.copy(alpha = 0.85f), fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                            Text("Weight : ${prevSet.weightKg} kg", color = TextWhite.copy(alpha = 0.85f), fontSize = 13.sp, modifier = Modifier.weight(1.3f))
+                                            Text("Weight : ${formatWeightForDisplay(prevSet.weightKg)}", color = TextWhite.copy(alpha = 0.85f), fontSize = 13.sp, modifier = Modifier.weight(1.3f))
                                             Text("Reps : ${prevSet.reps}", color = TextWhite.copy(alpha = 0.85f), fontSize = 13.sp, modifier = Modifier.weight(1f))
                                         }
                                     }
@@ -1168,7 +1365,6 @@ fun LogWorkoutScreen(
         Spacer(modifier = Modifier.height(24.dp))
     }
 
-    // ================== EDIT SAVED EXERCISE DIALOG ==================
     editingWorkout?.let { workoutToEdit ->
         EditExerciseDialog(
             workout = workoutToEdit,
@@ -1191,12 +1387,13 @@ fun LogWorkoutScreen(
 @Composable
 private fun WorkoutTimerCard(
     phase: TimerPhase,
+    hazeState: HazeState,
     workoutSeconds: Long,
     restSeconds: Long,
     onPlayPauseClick: () -> Unit,
+    onResetClick: () -> Unit,
     onEndClick: () -> Unit
 ) {
-    // Show current rest seconds when paused in REST mode, otherwise show accumulated workout seconds
     val activeSeconds = if (phase == TimerPhase.REST) restSeconds else workoutSeconds
     val hours = activeSeconds / 3600
     val minutes = (activeSeconds % 3600) / 60
@@ -1211,9 +1408,12 @@ private fun WorkoutTimerCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(CardDarkBg)
-            .border(1.dp, CardBorderColor, RoundedCornerShape(24.dp))
+            .glassEffect(
+                hazeState = hazeState,
+                blurRadius = 40.dp,
+                cornerRadius = 26.dp,
+                shadowEnabled = true
+            )
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Text(
@@ -1234,17 +1434,15 @@ private fun WorkoutTimerCard(
             TimerUnitPill(text = "${minutes}m", modifier = Modifier.weight(1f))
             TimerUnitPill(text = "${seconds}s", modifier = Modifier.weight(1f))
 
-            // Play/Pause + Red Stop Control Pill
             Row(
                 modifier = Modifier
                     .height(44.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .border(1.dp, CardBorderColor, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Play (Triangle) / Pause Toggle Button
                 Box(
                     modifier = Modifier
                         .size(22.dp)
@@ -1257,7 +1455,6 @@ private fun WorkoutTimerCard(
                 ) {
                     Canvas(modifier = Modifier.size(18.dp)) {
                         if (phase == TimerPhase.WORKOUT) {
-                            // Draw Green Pause Bars
                             val barWidth = size.width * 0.28f
                             val barHeight = size.height * 0.85f
                             val topOffset = (size.height - barHeight) / 2f
@@ -1274,7 +1471,6 @@ private fun WorkoutTimerCard(
                                 cornerRadius = CornerRadius(4f, 4f)
                             )
                         } else {
-                            // Draw Green Play Triangle
                             val path = Path().apply {
                                 moveTo(size.width * 0.15f, size.height * 0.08f)
                                 lineTo(size.width * 0.92f, size.height * 0.50f)
@@ -1286,7 +1482,24 @@ private fun WorkoutTimerCard(
                     }
                 }
 
-                // End (Red Square) Button
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onResetClick
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Reset Timer",
+                        tint = TextWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .size(22.dp)
@@ -1322,12 +1535,7 @@ private fun TimerUnitPill(
             .border(1.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(14.dp)),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = text,
-            color = Color.Black,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium
-        )
+        Text(text = text, color = Color.Black, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -1345,17 +1553,7 @@ private fun EditExerciseDialog(
     var editableSets by remember {
         mutableStateOf(
             workout.sets.map { set ->
-                val weight = if (!isKg) {
-                    val kgVal = set.weightKg.toDoubleOrNull() ?: 0.0
-                    val lbVal = kgVal * 2.20462262
-                    if (abs(lbVal - round(lbVal)) < 0.05) round(lbVal).toInt().toString()
-                    else String.format(Locale.US, "%.1f", lbVal)
-                } else {
-                    val kgVal = set.weightKg.toDoubleOrNull() ?: 0.0
-                    if (abs(kgVal - round(kgVal)) < 0.05) round(kgVal).toInt().toString()
-                    else String.format(Locale.US, "%.1f", kgVal)
-                }
-                set.copy(weightKg = weight)
+                set.copy(weightKg = convertStoredWeightForEditor(set.weightKg, targetIsKg = isKg))
             }
         )
     }
@@ -1374,12 +1572,7 @@ private fun EditExerciseDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Edit Exercise",
-                    color = PrimaryGreen,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text("Edit Exercise", color = PrimaryGreen, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
                     Icon(Icons.Default.Close, contentDescription = "Close", tint = TextWhite)
                 }
@@ -1585,13 +1778,7 @@ private fun EditExerciseDialog(
                                 if (validSets.isEmpty()) return@clickable
 
                                 val normalizedSets = validSets.map { set ->
-                                    if (!isKg) {
-                                        val lbVal = set.weightKg.toDoubleOrNull() ?: 0.0
-                                        val exactKg = lbVal * 0.45359237
-                                        set.copy(weightKg = String.format(Locale.US, "%.4f", exactKg))
-                                    } else {
-                                        set
-                                    }
+                                    set.copy(weightKg = formatStoredWeight(set.weightKg, isKg))
                                 }
 
                                 val updated = workout.copy(

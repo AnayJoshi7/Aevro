@@ -32,6 +32,10 @@ import com.anay.fitnesstracker.data.viewmodel.FitnessViewModel
 import com.anay.fitnesstracker.ui.theme.appBackgroundGradient
 import androidx.compose.material3.MaterialTheme
 import com.anay.fitnesstracker.ui.theme.OneplusSlate
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
+import com.anay.fitnesstracker.ui.theme.glassEffect
+
 
 
 private val CardBackground = Color(0x1Affffff)
@@ -44,6 +48,8 @@ fun CustomScheduleScreen(
     onBack: () -> Unit,
     onNavigateAddExercises: (String) -> Unit
 ) {
+    val hazeState = rememberHazeState()
+
     val user by viewModel.currentUser.collectAsState()
     val days = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
@@ -52,6 +58,7 @@ fun CustomScheduleScreen(
         modifier = Modifier
             .fillMaxSize()
             .appBackgroundGradient()
+            .hazeSource(state = hazeState)
 
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -99,9 +106,12 @@ fun CustomScheduleScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(CardBackground)
-                    .border(1.dp, Color(0xFF0673cb).copy(alpha = 0.18f), RoundedCornerShape(24.dp))
+                    .glassEffect(
+                        hazeState = hazeState,
+                        blurRadius = 40.dp,
+                        cornerRadius = 26.dp,
+                        shadowEnabled = true
+                    )
 
                     .padding(20.dp)
             ) {
@@ -162,7 +172,7 @@ fun CustomScheduleScreen(
                     ) {
                         Text(
                             text = "Add exercises",
-                            color = Color.Black,
+                            color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
